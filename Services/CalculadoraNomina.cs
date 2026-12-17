@@ -1,3 +1,4 @@
+
 using NominaUnicah.Models;
 
 namespace NominaUnicah.Services;
@@ -19,6 +20,7 @@ public class ResultadoCalculo
 {
     public int DiasTrabajados { get; set; }
     public decimal SalarioDevengado { get; set; }
+    public decimal DecimoCuarto { get; set; }
     public decimal HorasExtra { get; set; }
     public decimal Ajustes { get; set; }
     public decimal TotalIngresos { get; set; }
@@ -31,9 +33,6 @@ public class ResultadoCalculo
     public decimal Neto { get; set; }
 }
 
-/// <summary>
-/// Reglas de calculo de la planilla. No accede a la base de datos.
-/// </summary>
 public static class CalculadoraNomina
 {
     public const int DiasMes = 30;
@@ -42,6 +41,44 @@ public static class CalculadoraNomina
     public static decimal Redondear(decimal valor)
     {
         return Math.Round(valor, 2, MidpointRounding.AwayFromZero);
+    }
+
+    public static decimal DecimoCuarto(
+        DateTime ingreso,
+        DateTime? baja,
+        decimal salarioMensual,
+        int anio)
+    {
+        var inicioPeriodo = new DateTime(anio - 1, 7, 1);
+        var finPeriodo = new DateTime(anio, 6, 30);
+
+        if (ingreso > finPeriodo)
+            return 0m;
+
+        if (baja.HasValue && baja.Value <= finPeriodo)
+            return 0m;
+
+        var inicioTrabajo = ingreso > inicioPeriodo
+            ? ingreso
+            : inicioPeriodo;
+
+        int diaInicio = Math.Min(inicioTrabajo.Day, 30);
+
+        int diasInicio = inicioTrabajo.Year * 360
+                       + (inicioTrabajo.Month - 1) * 30
+                       + diaInicio;
+
+        int diasFin = finPeriodo.Year * 360
+                    + (finPeriodo.Month - 1) * 30
+                    + 30;
+
+        int diasTrabajados = diasFin - diasInicio + 1;
+        diasTrabajados = Math.Min(360, diasTrabajados);
+
+        if (diasTrabajados < 90)
+            return 0m;
+
+        return Redondear(salarioMensual * diasTrabajados / 360m);
     }
 
     public static int DiasTrabajados(DateTime ingreso, DateTime? baja, int anio, int mes, int diasAusenciaSinGoce)
@@ -111,6 +148,7 @@ public static class CalculadoraNomina
 
         resultado.DiasTrabajados = DiasTrabajados(
             entrada.FechaIngreso, entrada.FechaBaja, entrada.Anio, entrada.Mes, entrada.DiasAusenciaSinGoce);
+
         resultado.SalarioDevengado = Redondear(entrada.SalarioMensual * resultado.DiasTrabajados / DiasMes);
 
         resultado.HorasExtra = entrada.HorasExtra
@@ -119,13 +157,26 @@ public static class CalculadoraNomina
         resultado.Ajustes = entrada.Ajustes.Where(a => a.Monto > 0).Sum(a => a.Monto);
         resultado.OtrasDeducciones = entrada.Ajustes.Where(a => a.Monto < 0).Sum(a => -a.Monto);
 
-        resultado.TotalIngresos = resultado.SalarioDevengado + resultado.HorasExtra + resultado.Ajustes;
+        resultado.DecimoCuarto = entrada.Mes == 6
+            ? DecimoCuarto(
+                entrada.FechaIngreso,
+                entrada.FechaBaja,
+                entrada.SalarioMensual,
+                entrada.Anio)
+            : 0m;
 
-        var baseIhss = Math.Min(resultado.TotalIngresos, parametros.TechoIhss);
+        var ingresosOrdinarios = resultado.SalarioDevengado
+                               + resultado.HorasExtra
+                               + resultado.Ajustes;
+
+        resultado.TotalIngresos = ingresosOrdinarios + resultado.DecimoCuarto;
+
+        var baseIhss = Math.Min(ingresosOrdinarios, parametros.TechoIhss);
+
         resultado.Ihss = Redondear(baseIhss * parametros.TasaIhssEm / 100m)
                        + Redondear(baseIhss * parametros.TasaIhssIvm / 100m);
 
-        var excedente = Math.Max(0m, resultado.TotalIngresos - parametros.TechoIhss);
+        var excedente = Math.Max(0m, ingresosOrdinarios - parametros.TechoIhss);
         resultado.Rap = Redondear(excedente * parametros.TasaRap / 100m);
 
         var isrAnual = IsrAnual(entrada.SalarioMensual, parametros, tramos);
@@ -137,6 +188,7 @@ public static class CalculadoraNomina
 
         resultado.TotalDeducciones = resultado.Ihss + resultado.Rap + resultado.Isr
                                    + resultado.Prestamos + resultado.OtrasDeducciones;
+
         resultado.Neto = resultado.TotalIngresos - resultado.TotalDeducciones;
 
         return resultado;
